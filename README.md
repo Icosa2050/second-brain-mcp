@@ -18,6 +18,7 @@ Project notes use tag namespace `project:<name>` (for example `project:kostula`)
 - `SECOND_BRAIN_URL` (default: `http://localhost:8088`)
 - `SECOND_BRAIN_TIMEOUT_SECONDS` (default: `20`)
 - `SECOND_BRAIN_DEFAULT_PROJECT` (optional; auto-adds `project:<name>` tag in `remember`)
+- `SECOND_BRAIN_TOKEN` (optional; sent as `Authorization: Bearer <token>` on every gateway request; compatible when unset)
 - `SECOND_BRAIN_API_KEY` (optional; sent as header for gateway auth)
 - `SECOND_BRAIN_API_KEY_HEADER` (default: `X-Second-Brain-Key`)
 
@@ -58,6 +59,10 @@ Backward compatibility:
 
 ## Security notes
 - Do not expose your gateway on the public internet without auth.
-- Prefer API-key auth (`SECOND_BRAIN_API_KEY`) and TLS at your reverse proxy.
+- Use `SECOND_BRAIN_TOKEN` for the gateway bearer auth, over Tailscale or TLS. Keep it in protected MCP client configuration and restart the MCP process after changes.
+- Legacy API-key headers remain supported; bearer auth takes precedence if the legacy header is named Authorization.
+- Run tests with `PYTHONPATH=src python -m unittest discover -s tests -v`.
 - This MCP bridge intentionally avoids storing DB credentials; it only calls your gateway.
 - If gateway secret-guard blocks a note, you can intentionally override with `force=true` in `remember`/`remember_for_project`.
+
+The client uses the MCP 1.x `FastMCP` API; its dependency is constrained below 2 to keep fresh installations compatible.
