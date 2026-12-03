@@ -13,6 +13,7 @@ DEFAULT_PROJECT = os.getenv("SECOND_BRAIN_DEFAULT_PROJECT", "").strip()
 # Which agent is writing. Set SECOND_BRAIN_SOURCE=claude / codex per client so
 # a shared brain can tell who learned what.
 SOURCE = os.getenv("SECOND_BRAIN_SOURCE", "mcp").strip() or "mcp"
+TOKEN = os.getenv("SECOND_BRAIN_TOKEN", "").strip()
 API_KEY = os.getenv("SECOND_BRAIN_API_KEY", "").strip()
 API_KEY_HEADER = os.getenv("SECOND_BRAIN_API_KEY_HEADER", "X-Second-Brain-Key").strip() or "X-Second-Brain-Key"
 MAX_LIMIT = 200
@@ -30,9 +31,12 @@ def _clamp_limit(value: int, default: int) -> int:
 
 
 def _request_headers() -> dict[str, str]:
-    if not API_KEY:
-        return {}
-    return {API_KEY_HEADER: API_KEY}
+    headers = {API_KEY_HEADER: API_KEY} if API_KEY else {}
+    if TOKEN:
+        # Bearer auth wins if a legacy configuration also names Authorization.
+        headers = {key: value for key, value in headers.items() if key.lower() != "authorization"}
+        headers["Authorization"] = f"Bearer {TOKEN}"
+    return headers
 
 
 def _request(method: str, path: str, *, payload: dict[str, Any] | None = None, params: dict[str, Any] | None = None) -> dict[str, Any]:
