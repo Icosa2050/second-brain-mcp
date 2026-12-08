@@ -7,6 +7,8 @@ from typing import Any
 import requests
 from mcp.server.fastmcp import FastMCP
 
+from second_brain_mcp.lifecycle import parent_guard
+
 BASE_URL = os.getenv("SECOND_BRAIN_URL", "http://localhost:8088").rstrip("/")
 TIMEOUT_SECONDS = float(os.getenv("SECOND_BRAIN_TIMEOUT_SECONDS", "20"))
 DEFAULT_PROJECT = os.getenv("SECOND_BRAIN_DEFAULT_PROJECT", "").strip()
@@ -445,7 +447,8 @@ def list_projects(scan_limit: int = 300) -> dict[str, Any]:
 
 
 def main() -> None:
-    mcp.run()
+    with parent_guard():
+        mcp.run()
 
 
 if __name__ == "__main__":

@@ -67,3 +67,54 @@ Backward compatibility:
 - If gateway secret-guard blocks a note, you can intentionally override with `force=true` in `remember`/`remember_for_project`.
 
 The client uses the MCP 1.x `FastMCP` API; its dependency is constrained to `mcp[cli]>=1.30.0,<2` to keep fresh installations compatible.
+
+## Process lifetime and cleanup
+
+Each stdio client session owns its MCP server process. A server with open stdin
+and a live client parent is expected to wait, even when idle. Ending a terminal
+or disconnecting a user interface does not prove that the underlying client or
+SSH session has ended. With `ssh -T`, there is no pseudo-terminal hangup to rely
+on: the client must close the SSH channel/process it started.
+
+The MCP SDK shuts down on stdin EOF (both pipes and Unix sockets). On macOS and
+Linux, a daemon watchdog additionally checks the direct parent every 0.5 seconds.
+If the parent becomes PID 1 or changes, the server exits immediately, including
+blocked worker threads. This fallback uses a hard exit rather than waiting on
+Python shutdown hooks; it cannot roll back an HTTP operation already accepted by
+the gateway. There is no idle timeout, and live client sessions are not reaped.
+The watchdog applies to newly started servers after updating the package.
+
+Install/update the package to register the cleanup entry point and its `psutil`
+dependency. The reaper never loads gateway credentials or makes HTTP requests:
+
+```sh
+second-brain-mcp-reap                       # dry-run: list eligible PIDs only
+second-brain-mcp-reap --terminate --grace 5  # explicit cleanup
+```
+
+`python -m second_brain_mcp.reaper` is an equivalent invocation. Cleanup is
+conservative: it requires macOS/Linux ownership information, matching real and
+effective user IDs, PPID 1, and an exact server entry point or Python module
+command. It skips unrelated commands, live-parent servers, zombies, and
+processes it cannot inspect. It rechecks ownership, parent, command, and process
+identity before each signal; `psutil` also checks for PID reuse. Explicit cleanup
+sends SIGTERM, waits the grace period, then sends SIGKILL only to remaining
+eligible orphans and waits again. It never signals a process group, client, or
+SSH daemon. Output contains PIDs/actions, not command lines or environments.
+Exit status is 1 on signalling errors or surviving eligible processes, and 2 for
+invalid arguments or unsupported ownership semantics.
+
+### Instructions for agents and calling sessions
+
+- Start one server per client session and retain the child process handle. Use
+  `exec` in launch wrappers so a temporary shell does not become the owner.
+- When the session ends, close its MCP stdin, wait for exit, and terminate then
+  kill only that session's own child if graceful shutdown fails. For remote
+  stdio, close and reap the local SSH child too; do not detach it with `nohup` or
+  leave it running in the background.
+- After a crash, inspect `second-brain-mcp-reap` in dry-run mode. Coordinate
+  cleanup timing with the session owner before using `--terminate`.
+- A large process count with live parents requires inspecting/closing the
+  owning client sessions. Do not substitute age thresholds or blanket `pkill`
+  commands for ownership checks; the orphan reaper deliberately leaves these
+  processes alone.

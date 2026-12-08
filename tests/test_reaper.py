@@ -1,0 +1,127 @@
+import contextlib
+import io
+import os
+import subprocess
+import sys
+import unittest
+from types import SimpleNamespace
+from unittest.mock import Mock, patch
+
+import psutil
+
+
+def process(pid=500, ppid=1, uid=None, command=None):
+    uid = os.getuid() if uid is None else uid
+    item = Mock(spec=psutil.Process)
+    item.pid = pid
+    item.ppid.return_value = ppid
+    item.uids.return_value = SimpleNamespace(real=uid, effective=uid, saved=uid)
+    item.cmdline.return_value = command or ['/venv/bin/python3.14', '/venv/bin/second-brain-mcp']
+    item.is_running.return_value = True
+    item.status.return_value = psutil.STATUS_SLEEPING
+    return item
+
+
+class ReaperTests(unittest.TestCase):
+    def test_module_default_dry_run_does_not_load_gateway_credentials(self):
+        env = dict(os.environ, SECOND_BRAIN_TOKEN='invalid-\u201ctest-token')
+        result = subprocess.run([sys.executable, '-m', 'second_brain_mcp.reaper'],
+                                capture_output=True, text=True, env=env, timeout=8)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn('dry-run', result.stdout)
+        self.assertNotIn(env['SECOND_BRAIN_TOKEN'], result.stdout+result.stderr)
+
+    def test_dry_run_lists_only_owned_orphan_servers_without_signals_or_argv(self):
+        from second_brain_mcp import reaper
+        eligible = process(command=['/venv/bin/python', '/venv/bin/second-brain-mcp', 'private-test-argument'])
+        live_parent = process(501, ppid=123)
+        other_user = process(502, uid=os.getuid()+1)
+        unrelated = process(503, command=['python', 'other.py', 'second-brain-mcp'])
+        denied = process(504)
+        denied.uids.side_effect = psutil.AccessDenied(504)
+        zombies = process(505)
+        zombies.status.return_value = psutil.STATUS_ZOMBIE
+        reused = process(506)
+        reused.is_running.return_value = False
+        output = io.StringIO()
+        records = [eligible, live_parent, other_user, unrelated, denied, zombies, reused]
+        with patch.object(reaper.psutil, 'process_iter', return_value=records), contextlib.redirect_stdout(output):
+            self.assertEqual(reaper.main([]), 0)
+        self.assertIn('500', output.getvalue())
+        for pid in range(501, 507):
+            self.assertNotIn(str(pid), output.getvalue())
+        self.assertNotIn('private-test-argument', output.getvalue())
+        for item in records:
+            item.terminate.assert_not_called()
+            item.kill.assert_not_called()
+
+    def test_exact_server_command_matching(self):
+        from second_brain_mcp import reaper
+        for command in [['/venv/bin/python', '/venv/bin/second-brain-mcp'],
+                        ['/opt/python3.14', '-m', 'second_brain_mcp.server'],
+                        ['/venv/bin/second-brain-mcp']]:
+            with self.subTest(command=command):
+                self.assertTrue(reaper.is_server_command(command))
+        for command in [[], ['python', '-c', 'second_brain_mcp.server'],
+                        ['bash', '/venv/bin/second-brain-mcp'],
+                        ['python', 'test.py', '/venv/bin/second-brain-mcp'],
+                        ['python', '-m', 'second_brain_mcp.reaper'],
+                        ['python', '/venv/bin/second-brain-mcp-extra']]:
+            with self.subTest(command=command):
+                self.assertFalse(reaper.is_server_command(command))
+
+    def test_terminate_then_kill_only_surviving_orphan(self):
+        from second_brain_mcp import reaper
+        graceful, stubborn = process(500), process(501)
+        with patch.object(reaper.psutil, 'process_iter', return_value=[graceful, stubborn]), patch.object(
+                reaper.psutil, 'wait_procs', side_effect=[([graceful], [stubborn]), ([stubborn], [])]) as wait, contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(reaper.main(['--terminate', '--grace', '0.1']), 0)
+        graceful.terminate.assert_called_once()
+        graceful.kill.assert_not_called()
+        stubborn.terminate.assert_called_once()
+        stubborn.kill.assert_called_once()
+        self.assertEqual(wait.call_args_list[0].kwargs['timeout'], 0.1)
+
+    def test_revalidates_ownership_parent_and_identity_before_each_signal(self):
+        from second_brain_mcp import reaper
+        for field in ['ppid', 'uids', 'is_running', 'cmdline']:
+            with self.subTest(field=field):
+                item = process()
+                method = getattr(item, field)
+                safe = method.return_value
+                changed = {'ppid': 42, 'uids': SimpleNamespace(real=os.getuid()+1, effective=os.getuid()+1),
+                           'is_running': False, 'cmdline': ['python', 'other.py']}[field]
+                method.side_effect = [safe, changed]
+                with patch.object(reaper.psutil, 'process_iter', return_value=[item]), contextlib.redirect_stdout(io.StringIO()):
+                    self.assertEqual(reaper.main(['--terminate']), 0)
+                item.terminate.assert_not_called()
+                item.kill.assert_not_called()
+
+    def test_revalidates_again_before_sigkill(self):
+        from second_brain_mcp import reaper
+        item = process()
+        item.is_running.side_effect = [True, True, False]
+        with patch.object(reaper.psutil, 'process_iter', return_value=[item]), patch.object(
+                reaper.psutil, 'wait_procs', return_value=([], [item])), contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(reaper.main(['--terminate']), 0)
+        item.terminate.assert_called_once()
+        item.kill.assert_not_called()
+
+    def test_signal_permission_failure_is_reported_without_raw_command(self):
+        from second_brain_mcp import reaper
+        item = process()
+        item.terminate.side_effect = psutil.AccessDenied(item.pid, name='private-test-name')
+        output = io.StringIO()
+        with patch.object(reaper.psutil, 'process_iter', return_value=[item]), contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(output):
+            self.assertEqual(reaper.main(['--terminate']), 1)
+        self.assertIn('AccessDenied', output.getvalue())
+        self.assertNotIn('private-test-name', output.getvalue())
+
+    def test_invalid_grace_cannot_send_signals(self):
+        from second_brain_mcp import reaper
+        for value in ['-1', 'nan', 'inf']:
+            with self.subTest(value=value), patch.object(reaper.psutil, 'process_iter') as scan, contextlib.redirect_stderr(io.StringIO()):
+                with self.assertRaises(SystemExit) as error:
+                    reaper.main(['--terminate', '--grace', value])
+                self.assertEqual(error.exception.code, 2)
+                scan.assert_not_called()
