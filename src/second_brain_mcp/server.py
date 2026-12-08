@@ -13,6 +13,22 @@ DEFAULT_PROJECT = os.getenv("SECOND_BRAIN_DEFAULT_PROJECT", "").strip()
 # Which agent is writing. Set SECOND_BRAIN_SOURCE=claude / codex per client so
 # a shared brain can tell who learned what.
 SOURCE = os.getenv("SECOND_BRAIN_SOURCE", "mcp").strip() or "mcp"
+
+
+def _load_token() -> str:
+    token = os.getenv("SECOND_BRAIN_TOKEN", "").strip()
+    if token[:7].lower() == "bearer ":
+        token = token[7:].strip()
+    try:
+        token.encode("latin-1")
+    except UnicodeEncodeError:
+        raise ValueError("SECOND_BRAIN_TOKEN must contain only Latin-1 characters") from None
+    if any(ord(char) < 32 or ord(char) == 127 for char in token):
+        raise ValueError("SECOND_BRAIN_TOKEN must not contain control characters")
+    return token
+
+
+TOKEN = _load_token()
 API_KEY = os.getenv("SECOND_BRAIN_API_KEY", "").strip()
 API_KEY_HEADER = os.getenv("SECOND_BRAIN_API_KEY_HEADER", "X-Second-Brain-Key").strip() or "X-Second-Brain-Key"
 MAX_LIMIT = 200
@@ -30,9 +46,25 @@ def _clamp_limit(value: int, default: int) -> int:
 
 
 def _request_headers() -> dict[str, str]:
-    if not API_KEY:
-        return {}
-    return {API_KEY_HEADER: API_KEY}
+    headers = {API_KEY_HEADER: API_KEY} if API_KEY else {}
+    if TOKEN:
+        # Bearer auth wins if a legacy configuration also names Authorization.
+        headers = {key: value for key, value in headers.items() if key.lower() != "authorization"}
+        headers["Authorization"] = f"Bearer {TOKEN}"
+    return headers
+
+
+class GatewayAuthError(RuntimeError):
+    """Credentials were rejected; compatibility fallbacks must not retry."""
+
+
+class _BearerAuth(requests.auth.AuthBase):
+    def __init__(self, token: str):
+        self.token = token
+
+    def __call__(self, request):
+        request.headers["Authorization"] = f"Bearer {self.token}"
+        return request
 
 
 def _request(method: str, path: str, *, payload: dict[str, Any] | None = None, params: dict[str, Any] | None = None) -> dict[str, Any]:
@@ -44,10 +76,18 @@ def _request(method: str, path: str, *, payload: dict[str, Any] | None = None, p
             params=params,
             timeout=TIMEOUT_SECONDS,
             headers=_request_headers(),
+            auth=_BearerAuth(TOKEN) if TOKEN else None,
         )
         response.raise_for_status()
     except requests.RequestException as exc:
-        raise RuntimeError(f"gateway request failed ({method} {path}): {exc.__class__.__name__}") from exc
+        status = exc.response.status_code if exc.response is not None else None
+        if status in {401, 403}:
+            raise GatewayAuthError(
+                f"gateway rejected credentials ({status}); check SECOND_BRAIN_TOKEN ({method} {path})"
+            ) from None
+        detail = f"HTTP {status}" if status is not None else exc.__class__.__name__
+        # Never include server-controlled reason text, response bodies, or credentials.
+        raise RuntimeError(f"gateway request failed ({method} {path}): {detail}") from None
     try:
         data = response.json()
     except ValueError as exc:
@@ -313,6 +353,8 @@ def recall_for_project(project: str, query: str, limit: int = 10, scan_limit: in
             "strategy": "server-filter",
             "scanned": wanted,
         }
+    except GatewayAuthError:
+        raise
     except RuntimeError:
         scanned = max(wanted, _clamp_limit(scan_limit, DEFAULT_SCAN_LIMIT))
         semantic = _post("/api/recall", {"query": query, "limit": scanned})
@@ -350,6 +392,8 @@ def recent_for_project(project: str, limit: int = 20, scan_limit: int = 120) -> 
             "strategy": "server-filter",
             "scanned": wanted,
         }
+    except GatewayAuthError:
+        raise
     except RuntimeError:
         fallback = _filter_project_from_recent_fallback(normalized_project, wanted, scan_limit)
         fallback["strategy"] = "fallback-recent+client-filter"
@@ -377,6 +421,8 @@ def list_projects(scan_limit: int = 300) -> dict[str, Any]:
                 continue
             projects.append({"project": project, "count": int(row.get("count", 0))})
         return {"ok": data.get("ok", True), "projects": projects, "scanned": scanned, "strategy": "server-projects-endpoint"}
+    except GatewayAuthError:
+        raise
     except RuntimeError:
         data = _get("/api/recent", {"limit": scanned})
         counts: dict[str, int] = {}
