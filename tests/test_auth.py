@@ -181,3 +181,29 @@ class TokenEnvironmentTests(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertIn('SECOND_BRAIN_TOKEN', result.stderr)
         self.assertNotIn(value, result.stdout+result.stderr)
+
+    def test_empty_bearer_scheme_fails_without_echo(self):
+        for value in ['Bearer', 'Bearer   ', 'bearer']:
+            with self.subTest(value=value):
+                result = self.load(value)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn('ValueError: SECOND_BRAIN_TOKEN', result.stderr)
+                self.assertIn('nonempty', result.stderr)
+                self.assertNotIn(value, result.stdout+result.stderr)
+
+    def test_c1_controls_fail_at_load_without_echo(self):
+        for value in ['private-test\x80token', 'private-test\x85token',
+                      'private-test\x9ftoken', '\x85test-token', 'test-token\x85', '\x85']:
+            with self.subTest(value=repr(value)):
+                result = self.load(value)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn('ValueError: SECOND_BRAIN_TOKEN', result.stderr)
+                self.assertIn('control characters', result.stderr)
+                self.assertNotIn(value, result.stdout+result.stderr)
+
+    def test_entire_c1_range_is_rejected(self):
+        for codepoint in range(0x80, 0xa0):
+            with self.subTest(codepoint=codepoint), patch.dict(
+                    os.environ, {'SECOND_BRAIN_TOKEN': 'test-'+chr(codepoint)+'-token'}):
+                with self.assertRaisesRegex(ValueError, 'SECOND_BRAIN_TOKEN.*control characters'):
+                    server._load_token()

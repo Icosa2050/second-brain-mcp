@@ -61,7 +61,7 @@ Backward compatibility:
 - Do not expose your gateway on the public internet without auth.
 - Use `SECOND_BRAIN_TOKEN` for the gateway bearer auth, over Tailscale or TLS. Keep it in protected MCP client configuration and restart the MCP process after changes.
 - Legacy API-key headers remain supported; bearer auth takes precedence if the legacy header is named Authorization (case insensitive). Explicit bearer authentication prevents netrc credentials from replacing the token while preserving proxy support.
-- Token loading trims surrounding whitespace and an optional `Bearer ` prefix; whitespace-only values count as unset. Non-Latin-1 and embedded control characters are rejected without displaying the token.
+- Token loading trims surrounding whitespace and an optional `Bearer ` prefix; whitespace-only values count as unset. A bare authentication scheme (for example `Bearer` with no token) is rejected as a misconfiguration. Non-Latin-1 and embedded C0/DEL control characters are rejected without displaying the token; C1 controls (U+0080–U+009F) are rejected anywhere, including surrounding whitespace.
 - Run tests with `PYTHONPATH=src python -m unittest discover -s tests -v`.
 - This MCP bridge intentionally avoids storing DB credentials; it only calls your gateway.
 - If gateway secret-guard blocks a note, you can intentionally override with `force=true` in `remember`/`remember_for_project`.
