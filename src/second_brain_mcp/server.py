@@ -16,7 +16,13 @@ SOURCE = os.getenv("SECOND_BRAIN_SOURCE", "mcp").strip() or "mcp"
 
 
 def _load_token() -> str:
-    token = os.getenv("SECOND_BRAIN_TOKEN", "").strip()
+    token = os.getenv("SECOND_BRAIN_TOKEN", "")
+    # Check before strip(): some C1 controls are classified as whitespace.
+    if any(0x80 <= ord(char) <= 0x9f for char in token):
+        raise ValueError("SECOND_BRAIN_TOKEN must not contain control characters")
+    token = token.strip()
+    if token.lower() == "bearer":
+        raise ValueError("SECOND_BRAIN_TOKEN requires a nonempty token after its authentication scheme")
     if token[:7].lower() == "bearer ":
         token = token[7:].strip()
     try:
