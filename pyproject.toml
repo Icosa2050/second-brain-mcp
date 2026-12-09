@@ -7,10 +7,12 @@ requires-python = ">=3.10"
 dependencies = [
   "mcp[cli]>=1.30.0,<2",
   "requests>=2.32.0",
+  "psutil>=7.0.0",
 ]
 
 [project.scripts]
 second-brain-mcp = "second_brain_mcp.server:main"
+second-brain-mcp-reap = "second_brain_mcp.reaper:main"
 
 [build-system]
 requires = ["setuptools>=68", "wheel"]

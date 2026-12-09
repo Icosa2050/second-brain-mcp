@@ -67,3 +67,99 @@ Backward compatibility:
 - If gateway secret-guard blocks a note, you can intentionally override with `force=true` in `remember`/`remember_for_project`.
 
 The client uses the MCP 1.x `FastMCP` API; its dependency is constrained to `mcp[cli]>=1.30.0,<2` to keep fresh installations compatible.
+
+## Process lifetime and cleanup
+
+Each stdio client session owns its MCP server process. A server with open stdin
+and a live client parent is expected to wait, even when idle. Ending a terminal
+or disconnecting a user interface does not prove that the underlying client or
+SSH session has ended. With `ssh -T`, there is no pseudo-terminal hangup to rely
+on: the client must close the SSH channel/process it started.
+
+The MCP SDK shuts down on stdin EOF (both pipes and Unix sockets). On macOS and
+Linux, a daemon watchdog additionally checks the direct parent every 0.5 seconds.
+It captures the parent's PID and, when inspectable, creation-time identity at
+startup. If that parent changes or disappears, the server exits immediately,
+including blocked worker threads. A client that was PID 1 at startup remains a
+valid parent, including container entrypoints and init-managed direct children.
+The parent-loss fallback uses a hard exit rather than waiting on Python shutdown
+hooks; it cannot roll back an HTTP operation already accepted by the gateway.
+There is no idle timeout for live client sessions.
+The watchdog applies to newly started servers after updating the package.
+On Windows and other platforms, only the SDK's normal EOF shutdown applies.
+
+Install/update the package to register the cleanup entry point and its `psutil`
+dependency. The reaper never loads gateway credentials or makes HTTP requests:
+
+```sh
+second-brain-mcp-reap                       # dry-run: list eligible PIDs only
+second-brain-mcp-reap --terminate --grace 5  # explicit cleanup
+```
+
+`python -m second_brain_mcp.reaper` is an equivalent invocation. Cleanup is
+conservative: it requires macOS/Linux ownership information, matching real and
+effective user IDs, PPID 1, and an exact server entry point or Python module
+command. It also verifies PID 1's name and executable identify systemd, init, or
+launchd. If PID 1 is an application/container client, or its identity cannot be
+verified, both dry-run and termination refuse with exit status 2 before scanning.
+The init check is repeated while revalidating candidates. It skips unrelated
+commands, servers with PPIDs other than 1, zombies, and processes it cannot inspect. It rechecks ownership, parent, command, and process
+identity before each signal; `psutil` also checks for PID reuse. Explicit cleanup
+sends SIGTERM, waits the grace period, then sends SIGKILL only to remaining
+eligible orphans and waits again. It never signals a process group, client, or
+SSH daemon. Output contains PIDs/actions, not command lines or environments.
+Exit status is 1 on signalling errors or surviving eligible processes, and 2 for
+invalid arguments, unverified PID-1 init identity, or unsupported ownership
+semantics.
+
+This PPID-1 policy does not find orphans adopted by a non-PID-1 subreaper such as
+`systemd --user`. It also cannot distinguish an orphan from a service deliberately
+launched directly by a real init: do not use it to manage init/socket-activated
+services; confirm ownership against the dry-run listing before termination.
+The watchdog preserves legitimate direct-init parents and detects later
+reparenting to subreapers; older servers may still require owner-reviewed cleanup.
+
+### Remote stdio and SSH keepalives
+
+Preserve any existing remote launcher/environment arguments, and make liveness
+options explicit in the MCP client's SSH arguments so they do not depend on a
+particular user's SSH config. For example:
+
+```sh
+ssh -T -o BatchMode=yes -o ConnectTimeout=8 \
+  -o ServerAliveInterval=30 -o ServerAliveCountMax=3 \
+  remote-host exec second-brain-mcp
+```
+
+These encrypted-channel probes detect an unresponsive server in approximately
+90 seconds. They do not expire an idle connection whose peer is still healthy,
+and they do not replace closing the SSH child when the client session ends.
+Keep `TCPKeepAlive` enabled, but OS TCP keepalive timers alone may take hours.
+An administrator can separately consider `ClientAliveInterval 60` and
+`ClientAliveCountMax 3` in sshd configuration to detect an unreachable client
+from the server side; this package never edits host configuration.
+
+Neither an ESTABLISHED socket nor a terminal-less parent proves that a session
+is stale. Correlate both endpoints, client ownership, and session records first.
+The reaper intentionally has no live/stale-parent kill mode: a missing socket in
+one process snapshot can also reflect permissions, shared SSH connections, or
+a race. If the peer is lost, SSH liveness checks should end the channel and the
+server should exit on EOF or parent loss. Healthy retained sessions must be
+closed by their owning client. If one client process owns multiple identical
+MCP connections, check duplicate server registrations and session teardown in
+that client rather than killing by age.
+
+### Instructions for agents and calling sessions
+
+- Start one server per client session and retain the child process handle. Use
+  `exec` in launch wrappers so a temporary shell does not become the owner.
+- When the session ends, close its MCP stdin, wait for exit, and terminate then
+  kill only that session's own child if graceful shutdown fails. For remote
+  stdio, close and reap the local SSH child too; do not detach it with `nohup` or
+  leave it running in the background.
+- After a crash, inspect `second-brain-mcp-reap` in dry-run mode. Coordinate
+  cleanup timing with the session owner before using `--terminate`.
+- A large process count with live parents requires inspecting/closing the
+  owning client sessions. Do not substitute age thresholds or blanket `pkill`
+  commands for ownership checks; the orphan reaper deliberately leaves these
+  processes alone.
