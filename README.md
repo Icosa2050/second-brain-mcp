@@ -104,6 +104,36 @@ SSH daemon. Output contains PIDs/actions, not command lines or environments.
 Exit status is 1 on signalling errors or surviving eligible processes, and 2 for
 invalid arguments or unsupported ownership semantics.
 
+### Remote stdio and SSH keepalives
+
+Preserve any existing remote launcher/environment arguments, and make liveness
+options explicit in the MCP client's SSH arguments so they do not depend on a
+particular user's SSH config. For example:
+
+```sh
+ssh -T -o BatchMode=yes -o ConnectTimeout=8 \
+  -o ServerAliveInterval=30 -o ServerAliveCountMax=3 \
+  remote-host exec second-brain-mcp
+```
+
+These encrypted-channel probes detect an unresponsive server in approximately
+90 seconds. They do not expire an idle connection whose peer is still healthy,
+and they do not replace closing the SSH child when the client session ends.
+Keep `TCPKeepAlive` enabled, but OS TCP keepalive timers alone may take hours.
+An administrator can separately consider `ClientAliveInterval 60` and
+`ClientAliveCountMax 3` in sshd configuration to detect an unreachable client
+from the server side; this package never edits host configuration.
+
+Neither an ESTABLISHED socket nor a terminal-less parent proves that a session
+is stale. Correlate both endpoints, client ownership, and session records first.
+The reaper intentionally has no live/stale-parent kill mode: a missing socket in
+one process snapshot can also reflect permissions, shared SSH connections, or
+a race. If the peer is lost, SSH liveness checks should end the channel and the
+server should exit on EOF or parent loss. Healthy retained sessions must be
+closed by their owning client. If one client process owns multiple identical
+MCP connections, check duplicate server registrations and session teardown in
+that client rather than killing by age.
+
 ### Instructions for agents and calling sessions
 
 - Start one server per client session and retain the child process handle. Use
