@@ -9,10 +9,12 @@ from unittest.mock import Mock, patch
 
 import psutil
 
+PROCESS_CLASS = psutil.Process
+
 
 def process(pid=500, ppid=1, uid=None, command=None):
     uid = os.getuid() if uid is None else uid
-    item = Mock(spec=psutil.Process)
+    item = Mock(spec=PROCESS_CLASS)
     item.pid = pid
     item.ppid.return_value = ppid
     item.uids.return_value = SimpleNamespace(real=uid, effective=uid, saved=uid)
@@ -23,6 +25,54 @@ def process(pid=500, ppid=1, uid=None, command=None):
 
 
 class ReaperTests(unittest.TestCase):
+    def setUp(self):
+        from second_brain_mcp import reaper
+        self.init = Mock(spec=PROCESS_CLASS)
+        self.init.name.return_value = 'systemd'
+        self.init.exe.return_value = '/usr/lib/systemd/systemd'
+        self.init.is_running.return_value = True
+        init_patch = patch.object(reaper.psutil, 'Process', return_value=self.init)
+        init_patch.start()
+        self.addCleanup(init_patch.stop)
+
+    def test_client_as_pid1_refuses_before_scan_or_signals(self):
+        from second_brain_mcp import reaper
+        self.init.name.return_value = 'python'
+        self.init.exe.return_value = '/usr/bin/python3'
+        for args in [[], ['--terminate']]:
+            with self.subTest(args=args), patch.object(reaper.psutil, 'process_iter') as scan:
+                output = io.StringIO()
+                with contextlib.redirect_stderr(output), contextlib.redirect_stdout(io.StringIO()):
+                    with self.assertRaises(SystemExit) as error:
+                        reaper.main(args)
+                self.assertEqual(error.exception.code, 2)
+                self.assertIn('PID 1', output.getvalue())
+                self.assertIn('init', output.getvalue())
+                scan.assert_not_called()
+
+    def test_unverifiable_or_mismatched_init_refuses_before_scan(self):
+        from second_brain_mcp import reaper
+        for value in ['/usr/bin/python3', psutil.AccessDenied(1)]:
+            with self.subTest(value=type(value).__name__):
+                self.init.name.return_value = 'init'
+                self.init.exe.side_effect = value if isinstance(value,Exception) else None
+                self.init.exe.return_value = value if isinstance(value,str) else ''
+                with patch.object(reaper.psutil, 'process_iter') as scan, contextlib.redirect_stderr(io.StringIO()):
+                    with self.assertRaises(SystemExit) as error:
+                        reaper.main([])
+                    self.assertEqual(error.exception.code, 2)
+                    scan.assert_not_called()
+
+    def test_recognized_init_identities_allow_safe_scan(self):
+        from second_brain_mcp import reaper
+        for name,path in [('systemd','/usr/lib/systemd/systemd'),('systemd','/sbin/init'),('init','/sbin/init'),
+                          ('launchd','/sbin/launchd')]:
+            with self.subTest(name=name):
+                self.init.name.return_value = name
+                self.init.exe.return_value = path
+                with patch.object(reaper.psutil, 'process_iter', return_value=[]), contextlib.redirect_stdout(io.StringIO()):
+                    self.assertEqual(reaper.main([]), 0)
+
     def test_module_default_dry_run_does_not_load_gateway_credentials(self):
         env = dict(os.environ, SECOND_BRAIN_TOKEN='invalid-\u201ctest-token')
         result = subprocess.run([sys.executable, '-m', 'second_brain_mcp.reaper'],
@@ -63,6 +113,7 @@ class ReaperTests(unittest.TestCase):
             with self.subTest(command=command):
                 self.assertTrue(reaper.is_server_command(command))
         for command in [[], ['python', '-c', 'second_brain_mcp.server'],
+                        ['python', '-Xpycache_prefix=/tmp/second-brain-mcp', '-c', 'import time; time.sleep(3600)'],
                         ['bash', '/venv/bin/second-brain-mcp'],
                         ['python', 'test.py', '/venv/bin/second-brain-mcp'],
                         ['python', '-m', 'second_brain_mcp.reaper'],

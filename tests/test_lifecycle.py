@@ -114,14 +114,15 @@ while not pathlib.Path(sys.argv[1]).exists():
         replies = [json.loads(line) for line in result.stdout.splitlines()]
         self.assertTrue(any(reply.get('id') == 1 and 'result' in reply for reply in replies))
 
-    def test_guard_detects_already_orphaned_startup(self):
+    def test_guard_keeps_legitimate_pid1_parent_alive(self):
         from second_brain_mcp.lifecycle import _monitor_parent
-        import threading
+        from unittest.mock import Mock
+        stopped = Mock()
+        stopped.is_set.side_effect = [False, True]
         with patch('second_brain_mcp.lifecycle.os.getppid', return_value=1), patch(
-                'second_brain_mcp.lifecycle.os._exit', side_effect=SystemExit(0)):
-            with self.assertRaises(SystemExit) as error:
-                _monitor_parent(1, threading.Event(), 0.5)
-        self.assertEqual(error.exception.code, 0)
+                'second_brain_mcp.lifecycle.os._exit', side_effect=AssertionError('live PID 1 parent was killed')) as exit_process:
+            _monitor_parent(1, stopped, 0.5)
+        exit_process.assert_not_called()
 
     def test_guard_detects_reparenting_to_a_non_init_subreaper(self):
         from second_brain_mcp.lifecycle import _monitor_parent
@@ -131,3 +132,33 @@ while not pathlib.Path(sys.argv[1]).exists():
             with self.assertRaises(SystemExit) as error:
                 _monitor_parent(42, threading.Event(), 0.5)
         self.assertEqual(error.exception.code, 0)
+
+    def test_guard_detects_parent_identity_loss(self):
+        from second_brain_mcp.lifecycle import _monitor_parent
+        from unittest.mock import Mock
+        import threading
+        parent = Mock(spec=psutil.Process)
+        parent.is_running.return_value = False
+        with patch('second_brain_mcp.lifecycle.os.getppid', return_value=42), patch(
+                'second_brain_mcp.lifecycle.os._exit', side_effect=SystemExit(0)):
+            with self.assertRaises(SystemExit):
+                _monitor_parent(42, threading.Event(), 0.5, parent)
+
+    def test_windows_uses_sdk_eof_without_parent_watchdog(self):
+        from second_brain_mcp.lifecycle import parent_guard
+        with patch('sys.platform', 'win32'), patch('second_brain_mcp.lifecycle.threading.Thread') as watcher:
+            with parent_guard():
+                pass
+        watcher.assert_not_called()
+
+    def test_guard_does_not_confuse_inspection_denial_with_parent_death(self):
+        from second_brain_mcp.lifecycle import _monitor_parent
+        from unittest.mock import Mock
+        stopped = Mock()
+        stopped.is_set.side_effect = [False, True]
+        parent = Mock(spec=psutil.Process)
+        parent.is_running.side_effect = psutil.AccessDenied(42)
+        with patch('second_brain_mcp.lifecycle.os.getppid', return_value=42), patch(
+                'second_brain_mcp.lifecycle.os._exit', side_effect=AssertionError('live parent was killed')) as exit_process:
+            _monitor_parent(42, stopped, 0.5, parent)
+        exit_process.assert_not_called()

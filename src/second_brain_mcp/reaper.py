@@ -19,12 +19,27 @@ def is_server_command(command: list[str]) -> bool:
         return True
     if not re.fullmatch(r"python(?:\d+(?:\.\d+)*)?", executable, re.IGNORECASE):
         return False
-    if len(command) > 1 and Path(command[1]).name == "second-brain-mcp":
+    if (len(command) > 1 and not command[1].startswith("-")
+            and Path(command[1]).name == "second-brain-mcp"):
         return True
     return len(command) > 2 and command[1:3] == ["-m", "second_brain_mcp.server"]
 
 
+def _verified_system_init() -> bool:
+    """PID 1 is not necessarily init inside a container/PID namespace."""
+    try:
+        init = psutil.Process(1)
+        name = init.name().lower()
+        executable = Path(init.exe()).name.lower()
+        return ((name in {"init", "systemd"} and executable in {"init", "systemd"})
+                or (name == "launchd" and executable == "launchd"))
+    except psutil.Error:
+        return False
+
+
 def _eligible(process: psutil.Process) -> bool:
+    if not _verified_system_init():
+        return False
     try:
         if process.pid <= 1 or process.pid == os.getpid() or not process.is_running():
             return False
@@ -52,6 +67,8 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     if not hasattr(os, "getuid") or os.getuid() != os.geteuid():
         parser.error("cleanup requires POSIX ownership information and matching real/effective user IDs")
+    if not _verified_system_init():
+        parser.error("PID 1 is not a verified system init (systemd, init, launchd); refusing cleanup")
 
     candidates = [process for process in psutil.process_iter() if _eligible(process)]
     mode = "terminate" if args.terminate else "dry-run"

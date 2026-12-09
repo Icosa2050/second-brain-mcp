@@ -78,11 +78,15 @@ on: the client must close the SSH channel/process it started.
 
 The MCP SDK shuts down on stdin EOF (both pipes and Unix sockets). On macOS and
 Linux, a daemon watchdog additionally checks the direct parent every 0.5 seconds.
-If the parent becomes PID 1 or changes, the server exits immediately, including
-blocked worker threads. This fallback uses a hard exit rather than waiting on
-Python shutdown hooks; it cannot roll back an HTTP operation already accepted by
-the gateway. There is no idle timeout, and live client sessions are not reaped.
+It captures the parent's PID and, when inspectable, creation-time identity at
+startup. If that parent changes or disappears, the server exits immediately,
+including blocked worker threads. A client that was PID 1 at startup remains a
+valid parent, including container entrypoints and init-managed direct children.
+The parent-loss fallback uses a hard exit rather than waiting on Python shutdown
+hooks; it cannot roll back an HTTP operation already accepted by the gateway.
+There is no idle timeout for live client sessions.
 The watchdog applies to newly started servers after updating the package.
+On Windows and other platforms, only the SDK's normal EOF shutdown applies.
 
 Install/update the package to register the cleanup entry point and its `psutil`
 dependency. The reaper never loads gateway credentials or makes HTTP requests:
@@ -95,14 +99,25 @@ second-brain-mcp-reap --terminate --grace 5  # explicit cleanup
 `python -m second_brain_mcp.reaper` is an equivalent invocation. Cleanup is
 conservative: it requires macOS/Linux ownership information, matching real and
 effective user IDs, PPID 1, and an exact server entry point or Python module
-command. It skips unrelated commands, live-parent servers, zombies, and
-processes it cannot inspect. It rechecks ownership, parent, command, and process
+command. It also verifies PID 1's name and executable identify systemd, init, or
+launchd. If PID 1 is an application/container client, or its identity cannot be
+verified, both dry-run and termination refuse with exit status 2 before scanning.
+The init check is repeated while revalidating candidates. It skips unrelated
+commands, servers with PPIDs other than 1, zombies, and processes it cannot inspect. It rechecks ownership, parent, command, and process
 identity before each signal; `psutil` also checks for PID reuse. Explicit cleanup
 sends SIGTERM, waits the grace period, then sends SIGKILL only to remaining
 eligible orphans and waits again. It never signals a process group, client, or
 SSH daemon. Output contains PIDs/actions, not command lines or environments.
 Exit status is 1 on signalling errors or surviving eligible processes, and 2 for
-invalid arguments or unsupported ownership semantics.
+invalid arguments, unverified PID-1 init identity, or unsupported ownership
+semantics.
+
+This PPID-1 policy does not find orphans adopted by a non-PID-1 subreaper such as
+`systemd --user`. It also cannot distinguish an orphan from a service deliberately
+launched directly by a real init: do not use it to manage init/socket-activated
+services; confirm ownership against the dry-run listing before termination.
+The watchdog preserves legitimate direct-init parents and detects later
+reparenting to subreapers; older servers may still require owner-reviewed cleanup.
 
 ### Remote stdio and SSH keepalives
 
