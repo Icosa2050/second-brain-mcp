@@ -12,6 +12,7 @@ dependencies = [
 
 [project.scripts]
 second-brain-mcp = "second_brain_mcp.server:main"
+second-brain-mcp-http = "second_brain_mcp.http_server:main"
 second-brain-mcp-reap = "second_brain_mcp.reaper:main"
 
 [build-system]
