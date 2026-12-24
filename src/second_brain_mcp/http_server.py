@@ -61,6 +61,12 @@ class _RequestAdapter:
             server.REQUEST_SOURCE.reset(reset)
 
 
+def _host_values(host: str, port: int) -> list[str]:
+    """Host header values clients send for this address."""
+    name = f"[{host}]" if ":" in host else host
+    return [f"{name}:{port}", *([name] if port == 80 else [])]
+
+
 def create_app(allowed_hosts: list[str]):
     mcp = FastMCP(
         "second-brain",
@@ -86,7 +92,7 @@ def main() -> None:
     host = os.getenv("SECOND_BRAIN_MCP_HOST", "127.0.0.1").strip()
     port = int(os.getenv("SECOND_BRAIN_MCP_PORT", "8089"))
     extra = os.getenv("SECOND_BRAIN_MCP_ALLOWED_HOSTS", "").split(",")
-    allowed = [f"{host}:{port}", *(value.strip() for value in extra if value.strip())]
+    allowed = [*_host_values(host, port), *(value.strip() for value in extra if value.strip())]
     uvicorn.run(create_app(allowed), host=host, port=port, log_level="warning", access_log=False,
                 timeout_graceful_shutdown=10)
 

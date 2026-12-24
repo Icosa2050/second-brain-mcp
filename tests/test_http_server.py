@@ -84,6 +84,13 @@ class HttpServerTests(unittest.IsolatedAsyncioTestCase):
         self.assertGreater(peak, 1)
         self.assertLessEqual(peak, http_server.MAX_CONCURRENT_CALLS)
 
+    async def test_host_values_match_client_headers(self):
+        for host, port in [("127.0.0.1", 8089), ("127.0.0.1", 80), ("::1", 8089), ("::1", 80)]:
+            url = f"http://[{host}]:{port}/" if ":" in host else f"http://{host}:{port}/"
+            sent = httpx.Request("GET", url).headers["host"]
+            with self.subTest(url=url):
+                self.assertIn(sent, http_server._host_values(host, port))
+
     async def test_browser_and_foreign_host_requests_are_rejected(self):
         async with self.client(**ACCEPT) as http:
             self.assertEqual((await http.post("/mcp", json=INIT)).status_code, 200)
