@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import os
 import re
+from contextvars import ContextVar
 from typing import Any
 
 import requests
@@ -15,6 +16,8 @@ DEFAULT_PROJECT = os.getenv("SECOND_BRAIN_DEFAULT_PROJECT", "").strip()
 # Which agent is writing. Set SECOND_BRAIN_SOURCE=claude / codex per client so
 # a shared brain can tell who learned what.
 SOURCE = os.getenv("SECOND_BRAIN_SOURCE", "mcp").strip() or "mcp"
+# Per-request source in HTTP mode, where one process serves every agent.
+REQUEST_SOURCE: ContextVar[str | None] = ContextVar("second_brain_source", default=None)
 
 
 def _load_token() -> str:
@@ -207,7 +210,7 @@ def _remember_payload(
         "content": content,
         "tags": tags,
         "force": bool(force),
-        "source": SOURCE,
+        "source": REQUEST_SOURCE.get() or SOURCE,
     }
     if memory_key:
         payload["memory_key"] = _normalize_tag(memory_key)

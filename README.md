@@ -31,6 +31,27 @@ SECOND_BRAIN_URL=http://localhost:8088 .venv/bin/second-brain-mcp
 
 The process uses stdio transport (for MCP clients).
 
+## Shared HTTP server
+`second-brain-mcp-http` serves the same tools to many clients from one process
+(stateless Streamable HTTP at `/mcp`, liveness at `/health`), instead of one
+stdio process per agent. It uses the same environment, plus:
+- `SECOND_BRAIN_MCP_HOST` (default `127.0.0.1`) and `SECOND_BRAIN_MCP_PORT` (default `8089`)
+- `SECOND_BRAIN_MCP_ALLOWED_HOSTS` (optional, comma-separated extra `Host` values, with port)
+
+**Clients are not authenticated.** Anyone who can reach the address can read and
+change notes, so bind it only to loopback or a private Tailscale address.
+Requests from web pages (any `Origin` header) are rejected.
+
+Clients can label their notes with an `X-Second-Brain-Source` header:
+```sh
+claude mcp add -s user -t http second-brain http://HOST:8089/mcp -H "X-Second-Brain-Source: claude-code"
+```
+```toml
+[mcp_servers.second-brain]
+url = "http://HOST:8089/mcp"
+http_headers = { "X-Second-Brain-Source" = "codex" }
+```
+
 ## Gateway API contract
 Expected endpoints:
 - `POST /api/remember` with `{"content": "...", "tags": ["..."], "force": false}`
