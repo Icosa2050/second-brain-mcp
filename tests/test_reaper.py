@@ -109,8 +109,16 @@ class ReaperTests(unittest.TestCase):
         env = dict(os.environ, SECOND_BRAIN_TOKEN='invalid-\u201ctest-token')
         result = subprocess.run([sys.executable, '-m', 'second_brain_mcp.reaper'],
                                 capture_output=True, text=True, env=env, timeout=8)
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn('dry-run', result.stdout)
+        # Loading the invalid token would exit 1 with a ValueError in either case.
+        from second_brain_mcp import reaper
+        with patch.object(reaper.psutil, 'Process', PROCESS_CLASS):
+            real_init = reaper._verified_system_init()
+        if real_init:
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn('dry-run', result.stdout)
+        else:  # For example in a container, where PID 1 is an application.
+            self.assertEqual(result.returncode, 2, result.stderr)
+            self.assertIn('PID 1', result.stderr)
         self.assertNotIn(env['SECOND_BRAIN_TOKEN'], result.stdout+result.stderr)
 
     def test_dry_run_lists_only_owned_orphan_servers_without_signals_or_argv(self):
