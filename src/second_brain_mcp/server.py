@@ -1,6 +1,11 @@
 from __future__ import annotations
 
 import os
+
+# Capture before the slow imports below: if the client exits while they run,
+# getppid() in main() would already report the process which adopted us.
+_STARTUP_PARENT_PID = os.getppid()
+
 import re
 from typing import Any
 
@@ -23,16 +28,19 @@ def _load_token() -> str:
     if any(0x80 <= ord(char) <= 0x9f for char in token):
         raise ValueError("SECOND_BRAIN_TOKEN must not contain control characters")
     token = token.strip()
-    if token.lower() == "bearer":
-        raise ValueError("SECOND_BRAIN_TOKEN requires a nonempty token after its authentication scheme")
     if token[:7].lower() == "bearer ":
         token = token[7:].strip()
+    # After removing one prefix, so a repeated scheme is not taken for a token.
+    if token.lower() == "bearer":
+        raise ValueError("SECOND_BRAIN_TOKEN requires a nonempty token after its authentication scheme")
     try:
         token.encode("latin-1")
     except UnicodeEncodeError:
         raise ValueError("SECOND_BRAIN_TOKEN must contain only Latin-1 characters") from None
     if any(ord(char) < 32 or ord(char) == 127 for char in token):
         raise ValueError("SECOND_BRAIN_TOKEN must not contain control characters")
+    if any(char.isspace() for char in token):
+        raise ValueError("SECOND_BRAIN_TOKEN must not contain whitespace inside the token")
     return token
 
 
@@ -447,7 +455,7 @@ def list_projects(scan_limit: int = 300) -> dict[str, Any]:
 
 
 def main() -> None:
-    with parent_guard():
+    with parent_guard(_STARTUP_PARENT_PID):
         mcp.run()
 
 

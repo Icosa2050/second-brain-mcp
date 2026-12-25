@@ -38,8 +38,7 @@ def _verified_system_init() -> bool:
 
 
 def _eligible(process: psutil.Process) -> bool:
-    if not _verified_system_init():
-        return False
+    """Check one process; main() must have verified PID 1 beforehand."""
     try:
         if process.pid <= 1 or process.pid == os.getpid() or not process.is_running():
             return False
@@ -67,6 +66,7 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     if not hasattr(os, "getuid") or os.getuid() != os.geteuid():
         parser.error("cleanup requires POSIX ownership information and matching real/effective user IDs")
+    # Once per run is enough: a PID namespace, and this process, end with PID 1.
     if not _verified_system_init():
         parser.error("PID 1 is not a verified system init (systemd, init, launchd); refusing cleanup")
 

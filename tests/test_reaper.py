@@ -63,6 +63,38 @@ class ReaperTests(unittest.TestCase):
                     self.assertEqual(error.exception.code, 2)
                     scan.assert_not_called()
 
+    def test_macos_denied_launchd_executable_refuses_before_scan(self):
+        # macOS normally lets any user read launchd's path; if it ever does not,
+        # the name alone is no proof of identity.
+        from second_brain_mcp import reaper
+        self.init.name.return_value = 'launchd'
+        self.init.exe.side_effect = psutil.AccessDenied(1, name='launchd')
+        output = io.StringIO()
+        with patch.object(reaper.sys, 'platform', 'darwin'), patch.object(
+                reaper.psutil, 'process_iter') as scan, contextlib.redirect_stderr(output):
+            with self.assertRaises(SystemExit) as error:
+                reaper.main([])
+        self.assertEqual(error.exception.code, 2)
+        self.assertIn('PID 1', output.getvalue())
+        scan.assert_not_called()
+
+    @unittest.skipUnless(sys.platform == 'darwin', 'requires the real macOS launchd')
+    def test_real_launchd_is_verified_for_the_current_user(self):
+        from second_brain_mcp import reaper
+        with patch.object(reaper.psutil, 'Process', PROCESS_CLASS):
+            self.assertTrue(reaper._verified_system_init())
+
+    def test_init_is_verified_once_per_run(self):
+        from second_brain_mcp import reaper
+        items = [process(pid) for pid in (500, 501, 502)]
+        for args in [[], ['--terminate']]:
+            with self.subTest(args=args), patch.object(
+                    reaper, '_verified_system_init', return_value=True) as verify, patch.object(
+                    reaper.psutil, 'process_iter', return_value=items), patch.object(
+                    reaper.psutil, 'wait_procs', return_value=(items, [])), contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(reaper.main(args), 0)
+            verify.assert_called_once_with()
+
     def test_recognized_init_identities_allow_safe_scan(self):
         from second_brain_mcp import reaper
         for name,path in [('systemd','/usr/lib/systemd/systemd'),('systemd','/sbin/init'),('init','/sbin/init'),
