@@ -73,6 +73,8 @@ def main(argv: list[str] | None = None) -> int:
 
     # One check covers the scan. PID 1 can still replace its own executable, so
     # it is checked again immediately before each signal.
+    # That check and the signal are not atomic. The remaining gap cannot be closed
+    # from userspace and is accepted as negligible: no slow work happens in it.
     require_system_init()
     candidates = [process for process in psutil.process_iter() if _eligible(process)]
     mode = "terminate" if args.terminate else "dry-run"
