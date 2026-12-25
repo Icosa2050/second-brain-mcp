@@ -33,12 +33,17 @@ def _monitor_parent(parent_pid: int, stopped: threading.Event, interval: float,
 
 
 @contextmanager
-def parent_guard():
-    """Exit on loss of the original parent; PID 1 can be a legitimate client."""
+def parent_guard(parent_pid: int | None = None):
+    """Exit on loss of the original parent; PID 1 can be a legitimate client.
+
+    Pass the parent PID captured at process startup so that a parent lost before
+    this call is noticed too; by default the current parent is guarded.
+    """
     if sys.platform not in {"linux", "darwin"}:
         yield
         return
-    parent_pid = os.getppid()
+    if parent_pid is None:
+        parent_pid = os.getppid()
     try:
         parent = psutil.Process(parent_pid)
         parent.create_time()  # Capture identity before the watcher starts.

@@ -191,6 +191,25 @@ class TokenEnvironmentTests(unittest.TestCase):
                 self.assertIn('nonempty', result.stderr)
                 self.assertNotIn(value, result.stdout+result.stderr)
 
+    def test_repeated_scheme_fails_without_echo(self):
+        for value in ['Bearer Bearer', 'bearer  BEARER', ' Bearer Bearer ']:
+            with self.subTest(value=value):
+                result = self.load(value)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn('ValueError: SECOND_BRAIN_TOKEN', result.stderr)
+                self.assertIn('nonempty', result.stderr)
+                self.assertNotIn(value.strip(), result.stdout+result.stderr)
+
+    def test_internal_whitespace_fails_without_echo(self):
+        for value in ['private-test token', 'Bearer private-test token', 'Bearer Bearer private-test',
+                      'private-test\xa0token']:
+            with self.subTest(value=value):
+                result = self.load(value)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn('ValueError: SECOND_BRAIN_TOKEN', result.stderr)
+                self.assertIn('whitespace', result.stderr)
+                self.assertNotIn('private-test', result.stdout+result.stderr)
+
     def test_c1_controls_fail_at_load_without_echo(self):
         for value in ['private-test\x80token', 'private-test\x85token',
                       'private-test\x9ftoken', '\x85test-token', 'test-token\x85', '\x85']:
