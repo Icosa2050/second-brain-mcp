@@ -84,16 +84,43 @@ class ReaperTests(unittest.TestCase):
         with patch.object(reaper.psutil, 'Process', PROCESS_CLASS):
             self.assertTrue(reaper._verified_system_init())
 
-    def test_init_is_verified_once_per_run(self):
+    def test_init_is_verified_once_per_scan_and_before_each_signal(self):
         from second_brain_mcp import reaper
         items = [process(pid) for pid in (500, 501, 502)]
-        for args in [[], ['--terminate']]:
+        for args, checks in [([], 1), (['--terminate'], 1+3+3)]:
             with self.subTest(args=args), patch.object(
                     reaper, '_verified_system_init', return_value=True) as verify, patch.object(
                     reaper.psutil, 'process_iter', return_value=items), patch.object(
-                    reaper.psutil, 'wait_procs', return_value=(items, [])), contextlib.redirect_stdout(io.StringIO()):
+                    reaper.psutil, 'wait_procs', side_effect=[([], items), (items, [])]), contextlib.redirect_stdout(io.StringIO()):
                 self.assertEqual(reaper.main(args), 0)
-            verify.assert_called_once_with()
+            self.assertEqual(verify.call_count, checks)
+
+    def test_init_lost_after_scan_stops_all_further_signals(self):
+        from second_brain_mcp import reaper
+        good, changed = '/usr/lib/systemd/systemd', '/usr/bin/python3'
+        # PID 1 executables seen by successive checks -> signals sent before refusal.
+        for executables, terminated, killed in [
+                ([good, changed], [], []),
+                ([good, good, changed], [500], []),
+                ([good, good, good, changed], [500, 501], []),
+                ([good, good, good, good, changed], [500, 501], [500])]:
+            with self.subTest(checks=len(executables)):
+                items = [process(500), process(501)]
+                self.init.exe.side_effect = executables
+                errors = io.StringIO()
+                with patch.object(reaper.psutil, 'process_iter', return_value=items), patch.object(
+                        reaper.psutil, 'wait_procs', return_value=([], items)), patch.object(
+                        reaper.os, 'kill') as os_kill, contextlib.redirect_stdout(
+                        io.StringIO()), contextlib.redirect_stderr(errors):
+                    with self.assertRaises(SystemExit) as error:
+                        reaper.main(['--terminate'])
+                self.assertEqual(error.exception.code, 2)
+                self.assertIn('PID 1 is not a verified system init', errors.getvalue())
+                self.assertEqual([item.pid for item in items if item.terminate.called], terminated)
+                self.assertEqual([item.pid for item in items if item.kill.called], killed)
+                for item in items:
+                    item.send_signal.assert_not_called()
+                os_kill.assert_not_called()
 
     def test_recognized_init_identities_allow_safe_scan(self):
         from second_brain_mcp import reaper

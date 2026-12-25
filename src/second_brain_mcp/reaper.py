@@ -38,7 +38,7 @@ def _verified_system_init() -> bool:
 
 
 def _eligible(process: psutil.Process) -> bool:
-    """Check one process; main() must have verified PID 1 beforehand."""
+    """Check one process; main() must have verified PID 1 for the scan and before each signal."""
     try:
         if process.pid <= 1 or process.pid == os.getpid() or not process.is_running():
             return False
@@ -66,10 +66,14 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     if not hasattr(os, "getuid") or os.getuid() != os.geteuid():
         parser.error("cleanup requires POSIX ownership information and matching real/effective user IDs")
-    # Once per run is enough: a PID namespace, and this process, end with PID 1.
-    if not _verified_system_init():
-        parser.error("PID 1 is not a verified system init (systemd, init, launchd); refusing cleanup")
 
+    def require_system_init() -> None:
+        if not _verified_system_init():
+            parser.error("PID 1 is not a verified system init (systemd, init, launchd); refusing cleanup")
+
+    # One check covers the scan. PID 1 can still replace its own executable, so
+    # it is checked again immediately before each signal.
+    require_system_init()
     candidates = [process for process in psutil.process_iter() if _eligible(process)]
     mode = "terminate" if args.terminate else "dry-run"
     print(f"{mode}: {len(candidates)} eligible orphaned second-brain-mcp process(es)")
@@ -83,6 +87,7 @@ def main(argv: list[str] | None = None) -> int:
     for process in candidates:
         if not _eligible(process):
             continue
+        require_system_init()
         try:
             # psutil also checks process creation time to prevent PID reuse.
             process.terminate()
@@ -99,6 +104,7 @@ def main(argv: list[str] | None = None) -> int:
     for process in remaining:
         if not _eligible(process):
             continue
+        require_system_init()
         try:
             process.kill()
             killing.append(process)

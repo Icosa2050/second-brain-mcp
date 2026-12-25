@@ -103,7 +103,8 @@ effective user IDs, PPID 1, and an exact server entry point or Python module
 command. It also verifies PID 1's name and executable identify systemd, init, or
 launchd. If PID 1 is an application/container client, or its identity cannot be
 verified, both dry-run and termination refuse with exit status 2 before scanning.
-The init check runs once per invocation, before any process is examined. It skips unrelated
+The init check runs once before the scan and again immediately before each signal;
+if it fails then, nothing further is signalled and the exit status is 2. It skips unrelated
 commands, servers with PPIDs other than 1, zombies, and processes it cannot inspect. It rechecks ownership, parent, command, and process
 identity before each signal; `psutil` also checks for PID reuse. Explicit cleanup
 sends SIGTERM, waits the grace period, then sends SIGKILL only to remaining
