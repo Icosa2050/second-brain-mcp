@@ -103,6 +103,53 @@ while not pathlib.Path(sys.argv[1]).exists():
                     if parent.poll() is None:
                         parent.kill()
 
+    def test_parent_loss_during_imports_exits_with_stdin_held_open(self):
+        # The child stalls in its first heavy import until it has been reparented.
+        child = '''
+import os, pathlib, sys, time
+parent = os.getppid()
+class Stall:
+    def find_spec(self, name, path=None, target=None):
+        if name == 'requests':
+            sys.meta_path.remove(self)
+            print(os.getpid(), flush=True)
+            deadline = time.monotonic()+10
+            while os.getppid() == parent and time.monotonic() < deadline:
+                time.sleep(0.02)
+sys.meta_path.insert(0, Stall())
+from second_brain_mcp.server import main
+pathlib.Path(sys.argv[1]).write_text('orphaned' if os.getppid() != parent else 'not orphaned')
+main()
+'''
+        helper = '''
+import subprocess, sys
+child = subprocess.Popen([sys.executable, '-u', '-c', *sys.argv[1:]], stdin=sys.stdin,
+                         stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+print(child.stdout.readline().decode().strip(), flush=True)
+sys.stdin.read(1)
+'''
+        with tempfile.TemporaryDirectory() as directory:
+            marker = Path(directory)/'imports-done'
+            with subprocess.Popen([sys.executable, '-u', '-c', helper, child, str(marker)],
+                                  stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                  env=environment()) as parent:
+                process = None
+                try:
+                    process = psutil.Process(int(parent.stdout.readline()))
+                    parent.stdin.write(b'x')  # Release the parent, but keep the pipe open.
+                    parent.stdin.flush()
+                    self.assertEqual(parent.wait(timeout=5), 0)
+                    deadline = time.monotonic()+10
+                    while alive(process) and time.monotonic() < deadline:
+                        time.sleep(0.05)
+                    self.assertEqual(marker.read_text(), 'orphaned')
+                    self.assertFalse(alive(process), 'server survived losing its parent during imports')
+                finally:
+                    if process is not None and alive(process):
+                        process.kill()  # Only the local test child, never a deployed process.
+                    if parent.poll() is None:
+                        parent.kill()
+
     def test_initialized_session_exits_on_eof(self):
         message = json.dumps({'jsonrpc': '2.0', 'id': 1, 'method': 'initialize',
                               'params': {'protocolVersion': '2024-11-05', 'capabilities': {},

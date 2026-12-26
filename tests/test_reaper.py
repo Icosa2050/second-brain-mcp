@@ -63,6 +63,65 @@ class ReaperTests(unittest.TestCase):
                     self.assertEqual(error.exception.code, 2)
                     scan.assert_not_called()
 
+    def test_macos_denied_launchd_executable_refuses_before_scan(self):
+        # macOS normally lets any user read launchd's path; if it ever does not,
+        # the name alone is no proof of identity.
+        from second_brain_mcp import reaper
+        self.init.name.return_value = 'launchd'
+        self.init.exe.side_effect = psutil.AccessDenied(1, name='launchd')
+        output = io.StringIO()
+        with patch.object(reaper.sys, 'platform', 'darwin'), patch.object(
+                reaper.psutil, 'process_iter') as scan, contextlib.redirect_stderr(output):
+            with self.assertRaises(SystemExit) as error:
+                reaper.main([])
+        self.assertEqual(error.exception.code, 2)
+        self.assertIn('PID 1', output.getvalue())
+        scan.assert_not_called()
+
+    @unittest.skipUnless(sys.platform == 'darwin', 'requires the real macOS launchd')
+    def test_real_launchd_is_verified_for_the_current_user(self):
+        from second_brain_mcp import reaper
+        with patch.object(reaper.psutil, 'Process', PROCESS_CLASS):
+            self.assertTrue(reaper._verified_system_init())
+
+    def test_init_is_verified_once_per_scan_and_before_each_signal(self):
+        from second_brain_mcp import reaper
+        items = [process(pid) for pid in (500, 501, 502)]
+        for args, checks in [([], 1), (['--terminate'], 1+3+3)]:
+            with self.subTest(args=args), patch.object(
+                    reaper, '_verified_system_init', return_value=True) as verify, patch.object(
+                    reaper.psutil, 'process_iter', return_value=items), patch.object(
+                    reaper.psutil, 'wait_procs', side_effect=[([], items), (items, [])]), contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(reaper.main(args), 0)
+            self.assertEqual(verify.call_count, checks)
+
+    def test_init_lost_after_scan_stops_all_further_signals(self):
+        from second_brain_mcp import reaper
+        good, changed = '/usr/lib/systemd/systemd', '/usr/bin/python3'
+        # PID 1 executables seen by successive checks -> signals sent before refusal.
+        for executables, terminated, killed in [
+                ([good, changed], [], []),
+                ([good, good, changed], [500], []),
+                ([good, good, good, changed], [500, 501], []),
+                ([good, good, good, good, changed], [500, 501], [500])]:
+            with self.subTest(checks=len(executables)):
+                items = [process(500), process(501)]
+                self.init.exe.side_effect = executables
+                errors = io.StringIO()
+                with patch.object(reaper.psutil, 'process_iter', return_value=items), patch.object(
+                        reaper.psutil, 'wait_procs', return_value=([], items)), patch.object(
+                        reaper.os, 'kill') as os_kill, contextlib.redirect_stdout(
+                        io.StringIO()), contextlib.redirect_stderr(errors):
+                    with self.assertRaises(SystemExit) as error:
+                        reaper.main(['--terminate'])
+                self.assertEqual(error.exception.code, 2)
+                self.assertIn('PID 1 is not a verified system init', errors.getvalue())
+                self.assertEqual([item.pid for item in items if item.terminate.called], terminated)
+                self.assertEqual([item.pid for item in items if item.kill.called], killed)
+                for item in items:
+                    item.send_signal.assert_not_called()
+                os_kill.assert_not_called()
+
     def test_recognized_init_identities_allow_safe_scan(self):
         from second_brain_mcp import reaper
         for name,path in [('systemd','/usr/lib/systemd/systemd'),('systemd','/sbin/init'),('init','/sbin/init'),
@@ -77,8 +136,16 @@ class ReaperTests(unittest.TestCase):
         env = dict(os.environ, SECOND_BRAIN_TOKEN='invalid-\u201ctest-token')
         result = subprocess.run([sys.executable, '-m', 'second_brain_mcp.reaper'],
                                 capture_output=True, text=True, env=env, timeout=8)
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn('dry-run', result.stdout)
+        # Loading the invalid token would exit 1 with a ValueError in either case.
+        from second_brain_mcp import reaper
+        with patch.object(reaper.psutil, 'Process', PROCESS_CLASS):
+            real_init = reaper._verified_system_init()
+        if real_init:
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn('dry-run', result.stdout)
+        else:  # For example in a container, where PID 1 is an application.
+            self.assertEqual(result.returncode, 2, result.stderr)
+            self.assertIn('PID 1', result.stderr)
         self.assertNotIn(env['SECOND_BRAIN_TOKEN'], result.stdout+result.stderr)
 
     def test_dry_run_lists_only_owned_orphan_servers_without_signals_or_argv(self):
